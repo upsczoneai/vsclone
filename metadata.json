@@ -1,0 +1,6 @@
+{
+  "name": "Harry",
+  "description": "A powerful VS Code-like web IDE & project management studio with AI-integrated coding assistants and workflow automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
