@@ -93,3 +93,13 @@ export interface ProblemItem {
 }
 
 export type ThemeMode = "vs-dark" | "vs-light" | "monokai" | "dracula" | "cyberpunk";
+
+export type AutoSaveState = "saved" | "saving" | "unsaved";
+
+export interface AutoSaveStatus {
+  state: AutoSaveState;
+  lastSavedAt: string | null;
+  activeFileId: string | null;
+  pendingChangesCount: number;
+}
+

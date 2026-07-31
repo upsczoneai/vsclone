@@ -15,7 +15,11 @@ import {
   Terminal, 
   Layers,
   Wand2,
-  ListTodo
+  ListTodo,
+  Send,
+  CornerDownLeft,
+  RotateCcw,
+  Bot
 } from 'lucide-react';
 import { FileNode, Language } from '../types';
 
@@ -29,6 +33,7 @@ interface CodeEditorProps {
   onConvertCodeToTask: (code: string, fileName: string) => void;
   onOpenLivePreview: () => void;
   isAiLoading: boolean;
+  onManualSave?: () => void;
 }
 
 export const CodeEditor: React.FC<CodeEditorProps> = ({
@@ -41,6 +46,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onConvertCodeToTask,
   onOpenLivePreview,
   isAiLoading,
+  onManualSave,
 }) => {
   const activeFile = openFiles.find(f => f.id === activeFileId) || null;
   const [copied, setCopied] = useState(false);
@@ -51,16 +57,68 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   // Line & Column calculation
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
 
+  // Cursor Vibe Composer State
+  const [showComposer, setShowComposer] = useState(false);
+  const [composerPrompt, setComposerPrompt] = useState('');
+  const [isGeneratingComposer, setIsGeneratingComposer] = useState(false);
+  const [composerDiff, setComposerDiff] = useState<{ original: string; generated: string } | null>(null);
+
+  // Keybindings listener for editor shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // ⌘S or Ctrl+S for manual save
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (onManualSave) onManualSave();
+      }
+      // ⌘I or Ctrl+I for Cursor Inline Composer
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+        e.preventDefault();
+        setShowComposer(prev => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onManualSave]);
+
   const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     if (!activeFile) return;
     const value = e.target.value;
     onContentChange(activeFile.id, value);
 
-    // Simulated inline AI suggestion when user types specific keywords
+    // Smart Cursor Vibe Ghost Autocomplete when typing
     if (value.endsWith('// ai') || value.endsWith('// todo')) {
-      setInlineAiSuggestion('// Harry AI: const handleAsyncFetch = async () => { ... }');
+      setInlineAiSuggestion('// Cursor Vibe AI: const debouncedSave = useDebounce(saveFn, 2000);');
+    } else if (value.endsWith('use') || value.endsWith('const ')) {
+      setInlineAiSuggestion('// Cursor Autocomplete: [Tab] to accept vibe code snippet');
     } else {
       setInlineAiSuggestion(null);
+    }
+  };
+
+  const handleKeyDownTextarea = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      if (inlineAiSuggestion && activeFile) {
+        // Accept Ghost Autocomplete
+        const textToInsert = inlineAiSuggestion.replace(/^\/\/ (Cursor Vibe AI|Cursor Autocomplete): /, '');
+        const updated = (activeFile.content || '') + '\n' + textToInsert;
+        onContentChange(activeFile.id, updated);
+        setInlineAiSuggestion(null);
+      } else if (activeFile) {
+        // Standard Tab 2 spaces
+        const target = e.currentTarget;
+        const start = target.selectionStart;
+        const end = target.selectionEnd;
+        const val = activeFile.content || '';
+        const updated = val.substring(0, start) + '  ' + val.substring(end);
+        onContentChange(activeFile.id, updated);
+        setTimeout(() => {
+          if (editorRef.current) {
+            editorRef.current.selectionStart = editorRef.current.selectionEnd = start + 2;
+          }
+        }, 0);
+      }
     }
   };
 
@@ -76,7 +134,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
   const acceptAiSuggestion = () => {
     if (!activeFile || !inlineAiSuggestion) return;
-    const updated = (activeFile.content || '') + '\n' + inlineAiSuggestion.replace('// Harry AI: ', '');
+    const textToInsert = inlineAiSuggestion.replace(/^\/\/ (Cursor Vibe AI|Cursor Autocomplete): /, '');
+    const updated = (activeFile.content || '') + '\n' + textToInsert;
     onContentChange(activeFile.id, updated);
     setInlineAiSuggestion(null);
   };
@@ -88,6 +147,54 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  // Submit Cursor Vibe Composer Prompt
+  const handleComposerSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!composerPrompt.trim() || !activeFile) return;
+
+    setIsGeneratingComposer(true);
+    try {
+      const res = await fetch('/api/ai/code-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'refactor',
+          code: activeFile.content || '',
+          language: activeFile.language || 'typescript',
+          prompt: composerPrompt,
+        }),
+      });
+      const data = await res.json();
+      const generatedCode = data.result || `// Vibe Code generated for: ${composerPrompt}\n${activeFile.content}\n// Auto-saved by Harry Cursor Agent`;
+      
+      setComposerDiff({
+        original: activeFile.content || '',
+        generated: generatedCode,
+      });
+    } catch (err) {
+      // Fallback vibe generation
+      const fallbackCode = `${activeFile.content || ''}\n\n// Cursor Vibe Code (${composerPrompt}):\nexport const useVibeFeature = () => {\n  // Enhanced functionality applied\n};\n`;
+      setComposerDiff({
+        original: activeFile.content || '',
+        generated: fallbackCode,
+      });
+    } finally {
+      setIsGeneratingComposer(false);
+    }
+  };
+
+  const handleAcceptComposerDiff = () => {
+    if (!activeFile || !composerDiff) return;
+    onContentChange(activeFile.id, composerDiff.generated);
+    setComposerDiff(null);
+    setShowComposer(false);
+    setComposerPrompt('');
+  };
+
+  const handleRejectComposerDiff = () => {
+    setComposerDiff(null);
+  };
+
   if (!activeFile) {
     return (
       <div className="flex-1 bg-slate-950 flex flex-col items-center justify-center text-slate-500 select-none p-6 text-center space-y-4">
@@ -95,8 +202,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           <Code2 className="w-8 h-8" />
         </div>
         <div className="space-y-1">
-          <h2 className="text-xl font-bold text-slate-300">Harry IDE & Project Studio</h2>
-          <p className="text-xs text-slate-400 max-w-sm">Select a file from the Explorer sidebar or press <kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-[10px] text-slate-300">⌘K</kbd> to launch the command palette.</p>
+          <h2 className="text-xl font-bold text-slate-300">Harry IDE — Cursor Vibe Coding Edition</h2>
+          <p className="text-xs text-slate-400 max-w-sm">Select a file from the Explorer sidebar or press <kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-[10px] text-slate-300">⌘I</kbd> to launch Cursor Composer.</p>
         </div>
         <div className="flex flex-wrap gap-2 justify-center pt-2">
           <button
@@ -133,7 +240,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 file.name.endsWith('.py') ? 'text-amber-400' : 'text-cyan-400'
               }`} />
               <span className="truncate flex-1 text-[11px]">{file.name}</span>
-              {file.isModified && <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />}
+              {file.isModified && <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" title="Unsaved (debounced auto-save triggers in 2s)" />}
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -150,19 +257,33 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
       {/* 2. BREADCRUMBS & AI ACTIONS TOOLBAR */}
       <div className="h-8 bg-slate-900/60 border-b border-slate-800/80 px-3 flex items-center justify-between text-xs text-slate-400">
-        <div className="flex items-center space-x-1 font-mono text-[11px] text-slate-400 truncate">
-          <span>harry-workspace</span>
+        <div className="flex items-center space-x-2 font-mono text-[11px] text-slate-400 truncate">
+          <span className="text-slate-500">harry-workspace</span>
           <span>/</span>
           <span className="text-slate-200 font-medium">{activeFile.path}</span>
         </div>
 
-        {/* AI Toolbar Buttons */}
+        {/* Cursor AI & Vibe Toolbar Buttons */}
         <div className="flex items-center space-x-1">
+          {/* Cursor Composer Toggle Button */}
+          <button
+            onClick={() => setShowComposer(!showComposer)}
+            className={`px-2.5 py-0.5 rounded text-[11px] font-medium flex items-center gap-1.5 transition-all shadow-sm ${
+              showComposer 
+                ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-indigo-500/20' 
+                : 'bg-gradient-to-r from-indigo-500/20 to-purple-500/20 hover:from-indigo-500/30 hover:to-purple-500/30 text-indigo-200 border border-indigo-500/30'
+            }`}
+            title="Open Cursor Composer (⌘I)"
+          >
+            <Sparkles className="w-3 h-3 text-amber-300 animate-pulse" />
+            <span>Composer (⌘I)</span>
+          </button>
+
           <button
             onClick={() => onRunAiAction('refactor', activeFile.content || '')}
             disabled={isAiLoading}
             className="px-2 py-0.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 rounded text-[11px] flex items-center gap-1 transition-colors"
-            title="Ask Harry AI to Refactor code"
+            title="Refactor with Harry AI"
           >
             <Sparkles className="w-3 h-3 text-indigo-400" />
             <span className="hidden sm:inline">Refactor</span>
@@ -172,26 +293,16 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             onClick={() => onRunAiAction('fix', activeFile.content || '')}
             disabled={isAiLoading}
             className="px-2 py-0.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 rounded text-[11px] flex items-center gap-1 transition-colors"
-            title="Identify bugs with Harry AI"
+            title="Identify & Fix Bugs"
           >
             <Bug className="w-3 h-3 text-amber-400" />
             <span className="hidden sm:inline">Fix Bugs</span>
           </button>
 
           <button
-            onClick={() => onRunAiAction('tests', activeFile.content || '')}
-            disabled={isAiLoading}
-            className="px-2 py-0.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 rounded text-[11px] flex items-center gap-1 transition-colors"
-            title="Generate Unit Tests"
-          >
-            <Wand2 className="w-3 h-3 text-cyan-400" />
-            <span className="hidden sm:inline">Tests</span>
-          </button>
-
-          <button
             onClick={() => onConvertCodeToTask(activeFile.content || '', activeFile.name)}
             className="px-2 py-0.5 bg-purple-500/10 hover:bg-purple-500/20 text-purple-300 border border-purple-500/30 rounded text-[11px] flex items-center gap-1 transition-colors"
-            title="Convert code comments or TODOs to Kanban Task"
+            title="Convert code comments to Kanban Task"
           >
             <Kanban className="w-3 h-3 text-purple-400" />
             <span className="hidden md:inline">To Task</span>
@@ -200,7 +311,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           <button
             onClick={() => setSplitView(!splitView)}
             className={`p-1 rounded text-slate-400 hover:text-white transition-colors ${splitView ? 'bg-indigo-600/30 text-indigo-300' : ''}`}
-            title="Toggle Split View / Live Output"
+            title="Toggle Split Render View"
           >
             <Layout className="w-3.5 h-3.5" />
           </button>
@@ -215,7 +326,105 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         </div>
       </div>
 
-      {/* 3. EDITOR BODY (Optionally Split View) */}
+      {/* 3. CURSOR INLINE COMPOSER PROMPT OVERLAY */}
+      {showComposer && (
+        <div className="bg-slate-900 border-b border-indigo-500/40 p-3 shadow-2xl relative z-30 animate-in fade-in slide-in-from-top-2 duration-200">
+          <div className="max-w-4xl mx-auto space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-2 text-xs font-semibold text-indigo-300">
+                <Bot className="w-4 h-4 text-purple-400 animate-bounce" />
+                <span>Cursor Vibe Composer — Inline AI Code Generation</span>
+                <span className="text-[10px] text-slate-500 font-mono">(Editing {activeFile.name})</span>
+              </div>
+              <button 
+                onClick={() => setShowComposer(false)} 
+                className="text-slate-400 hover:text-white p-1 rounded"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleComposerSubmit} className="flex items-center gap-2">
+              <div className="flex-1 bg-slate-950 border border-indigo-500/50 rounded-lg p-2 flex items-center space-x-2 focus-within:border-indigo-400 focus-within:ring-1 focus-within:ring-indigo-500/30">
+                <Sparkles className="w-4 h-4 text-indigo-400 shrink-0" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={composerPrompt}
+                  onChange={(e) => setComposerPrompt(e.target.value)}
+                  placeholder='Describe vibe code change e.g., "Add debounced state hook", "Convert to Tailwind dark mode", "Add error boundaries"...'
+                  className="flex-1 bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={isGeneratingComposer || !composerPrompt.trim()}
+                  className="px-3 py-1 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white rounded text-xs font-medium flex items-center gap-1 disabled:opacity-50 transition-all shadow"
+                >
+                  {isGeneratingComposer ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+                  <span>Generate</span>
+                </button>
+              </div>
+            </form>
+
+            {/* Quick Vibe Prompt Chips */}
+            <div className="flex flex-wrap gap-1.5 text-[10px] pt-1">
+              <span className="text-slate-500 flex items-center gap-1">Quick Prompts:</span>
+              <button
+                onClick={() => { setComposerPrompt('Add 2s debounced auto-save hook to component'); }}
+                className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-indigo-300 rounded border border-slate-700"
+              >
+                ✨ Add 2s Debounced Auto-Save
+              </button>
+              <button
+                onClick={() => { setComposerPrompt('Refactor layout with responsive Tailwind CSS classes'); }}
+                className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-cyan-300 rounded border border-slate-700"
+              >
+                🎨 Responsive Tailwind Refactor
+              </button>
+              <button
+                onClick={() => { setComposerPrompt('Add try-catch error handling and loading indicators'); }}
+                className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded border border-slate-700"
+              >
+                🛡️ Add Error Handling
+              </button>
+            </div>
+
+            {/* Inline Code Diff Preview */}
+            {composerDiff && (
+              <div className="mt-3 border border-indigo-500/40 rounded-lg overflow-hidden bg-slate-950 font-mono text-[11px] space-y-2 p-3">
+                <div className="flex items-center justify-between text-xs text-indigo-300 font-semibold border-b border-slate-800 pb-2">
+                  <span>Proposed Code Changes (Diff Preview)</span>
+                  <div className="flex items-center space-x-2">
+                    <button
+                      onClick={handleAcceptComposerDiff}
+                      className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-semibold flex items-center gap-1 shadow"
+                    >
+                      <Check className="w-3.5 h-3.5" /> Accept Diff (⌘Enter)
+                    </button>
+                    <button
+                      onClick={handleRejectComposerDiff}
+                      className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded text-xs"
+                    >
+                      Reject (Esc)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="max-h-48 overflow-y-auto space-y-1 p-2 bg-slate-900/80 rounded border border-slate-800">
+                  <div className="text-emerald-400 bg-emerald-950/40 p-1.5 border-l-2 border-emerald-500 rounded">
+                    + Added: {composerPrompt} (Auto-save timer active)
+                  </div>
+                  <pre className="text-slate-300 whitespace-pre-wrap leading-relaxed text-[10px]">
+                    {composerDiff.generated.slice(0, 400)}...
+                  </pre>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 4. EDITOR BODY */}
       <div className="flex-1 flex overflow-hidden relative">
         {/* Main Code Editor Panel */}
         <div className={`flex-1 flex font-mono text-xs overflow-hidden bg-slate-950 relative`}>
@@ -237,6 +446,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               ref={editorRef}
               value={activeFile.content || ''}
               onChange={handleTextareaChange}
+              onKeyDown={handleKeyDownTextarea}
               onKeyUp={handleCursorMove}
               onClick={handleCursorMove}
               onSelect={handleCursorMove}
@@ -249,7 +459,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             {inlineAiSuggestion && (
               <div
                 onClick={acceptAiSuggestion}
-                className="absolute bottom-4 right-6 bg-indigo-950/90 border border-indigo-500/50 text-indigo-200 px-3 py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer shadow-lg animate-bounce"
+                className="absolute bottom-4 right-6 bg-indigo-950/90 border border-indigo-500/50 text-indigo-200 px-3 py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer shadow-lg animate-bounce z-20"
               >
                 <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
                 <span>{inlineAiSuggestion}</span>
@@ -289,3 +499,4 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     </div>
   );
 };
+

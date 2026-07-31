@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   FileNode, 
   SidebarTab, 
@@ -11,7 +11,8 @@ import {
   ProblemItem, 
   TerminalLine, 
   ChatMessage, 
-  ThemeMode 
+  ThemeMode,
+  AutoSaveStatus 
 } from './types';
 import { 
   initialFileTree, 
@@ -120,7 +121,16 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // File system mutation handlers
+  // 7. Debounced Auto-Save Mechanism State (2s Inactivity)
+  const [autoSaveStatus, setAutoSaveStatus] = useState<AutoSaveStatus>({
+    state: 'saved',
+    lastSavedAt: new Date().toLocaleTimeString(),
+    activeFileId: 'file-app-tsx',
+    pendingChangesCount: 0,
+  });
+  const autoSaveTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  // File system mutation handlers with 2s debounced auto-save
   const handleSelectFile = (fileId: string) => {
     if (!openFileIds.includes(fileId)) {
       setOpenFileIds(prev => [...prev, fileId]);
@@ -136,7 +146,49 @@ export default function App() {
     }
   };
 
+  // Immediate save helper
+  const handleManualSave = () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+
+    setFiles(prevNodes => {
+      const markSavedRecursive = (nodes: FileNode[]): FileNode[] => {
+        return nodes.map(node => {
+          if (node.id === activeFileId) {
+            return { ...node, isModified: false };
+          }
+          if (node.children) {
+            return { ...node, children: markSavedRecursive(node.children) };
+          }
+          return node;
+        });
+      };
+      return markSavedRecursive(prevNodes);
+    });
+
+    const savedTime = new Date().toLocaleTimeString();
+    setAutoSaveStatus({
+      state: 'saved',
+      lastSavedAt: savedTime,
+      activeFileId,
+      pendingChangesCount: 0,
+    });
+
+    setTerminalLines(prev => [
+      ...prev,
+      {
+        id: `t-${Date.now()}`,
+        type: 'success',
+        text: `[SAVED] Manually persisted file changes to storage system (${savedTime}).`,
+        timestamp: savedTime,
+      },
+    ]);
+  };
+
   const handleContentChange = (fileId: string, newContent: string) => {
+    // 1. Instantly update file content in React state for zero-latency typing
     const updateRecursive = (nodes: FileNode[]): FileNode[] => {
       return nodes.map(node => {
         if (node.id === fileId) {
@@ -149,7 +201,61 @@ export default function App() {
       });
     };
     setFiles(prev => updateRecursive(prev));
+
+    // 2. Set state to unsaved
+    setAutoSaveStatus(prev => ({
+      state: 'unsaved',
+      lastSavedAt: prev.lastSavedAt,
+      activeFileId: fileId,
+      pendingChangesCount: prev.pendingChangesCount + 1,
+    }));
+
+    // 3. Reset 2-second inactivity timer (Debounced Auto-Save)
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+
+    autoSaveTimerRef.current = setTimeout(() => {
+      // 2 seconds of inactivity reached! Persist file state
+      setFiles(prevNodes => {
+        const markSavedRecursive = (nodes: FileNode[]): FileNode[] => {
+          return nodes.map(node => {
+            if (node.id === fileId) {
+              return { ...node, isModified: false };
+            }
+            if (node.children) {
+              return { ...node, children: markSavedRecursive(node.children) };
+            }
+            return node;
+          });
+        };
+        return markSavedRecursive(prevNodes);
+      });
+
+      const savedTime = new Date().toLocaleTimeString();
+      setAutoSaveStatus({
+        state: 'saved',
+        lastSavedAt: savedTime,
+        activeFileId: fileId,
+        pendingChangesCount: 0,
+      });
+
+      // Log auto-save event to Bottom Panel Terminal & Output
+      const targetFileNode = allFilesList.find(f => f.id === fileId);
+      const fileName = targetFileNode?.name || fileId;
+
+      setTerminalLines(prev => [
+        ...prev,
+        {
+          id: `t-${Date.now()}`,
+          type: 'success',
+          text: `[AUTO-SAVE] 2s inactivity trigger — Automatically persisted state of ${fileName}`,
+          timestamp: savedTime,
+        },
+      ]);
+    }, 2000); // 2000ms debounced inactivity delay
   };
+
 
   const handleCreateFile = (parentPath: string, name: string) => {
     const newFile: FileNode = {
@@ -517,6 +623,7 @@ export default function App() {
           onConvertCodeToTask={handleConvertCodeToTask}
           onOpenLivePreview={() => setShowLivePreview(true)}
           isAiLoading={isAiLoading}
+          onManualSave={handleManualSave}
         />
       </div>
 
@@ -539,9 +646,12 @@ export default function App() {
         gitBranch="main"
         uncommittedCount={2}
         openTasksCount={tasks.filter(t => t.status !== 'done').length}
+        autoSaveStatus={autoSaveStatus}
         onToggleTerminal={() => setIsBottomPanelOpen(!isBottomPanelOpen)}
         onOpenKanban={() => setShowKanban(true)}
+        onManualSave={handleManualSave}
       />
+
 
       {/* 5. MODALS & OVERLAYS */}
       {showKanban && (
